@@ -48,6 +48,7 @@ Options:
                                 (default: ~/.agents/proxy_allowed_domains.txt)
     --state-dir <dir>           Pi state directory (default: ~/.pi/agent)
     --mount <path>:ro|rw         Mount an additional absolute file or directory
+    --isolated                  Read-only sandbox with no default host mounts
 
 Any unrecognised options and arguments are forwarded to the pi agent.
 Use '--' to pass flags to pi that would otherwise conflict with this script.
@@ -158,6 +159,9 @@ function parse_params() {
                 extra_mounts+=("$1")
                 shift
                 ;;
+            --isolated)
+                isolated=true
+                ;;
             --)
                 # Everything after -- is forwarded verbatim to pi
                 pi_passthrough+=("$@")
@@ -188,6 +192,7 @@ function main() {
     state_dir="${HOME}/.pi/agent"
     state_dir_custom=false
     extra_mounts=()
+    isolated=false
 
     parse_params "$@"
 
@@ -197,7 +202,7 @@ function main() {
     fi
 
     local git_flags=()
-    configure_git
+    configure_git "${isolated}"
 
     if [[ "${build}" == true ]]; then
         build_image
@@ -240,6 +245,7 @@ function main() {
 
     touch "${URL_PIPE}"
 
+    if [[ "${isolated}" != true ]]; then
     # tail -n 0: only follow lines written after this process starts (skip stale entries).
     # Pipe gives FIFO semantics on the host side; the file is only used to cross
     # the Docker VirtioFS boundary (VirtioFS does not support mounted FIFOs on macOS).
@@ -263,12 +269,15 @@ function main() {
         [[ -z "${URL}" ]] && continue
         "${_open_cmd}" "${URL}"
     done &
+    fi
 
     local current_user
     current_user="$(id -u):$(id -g)"
 
     local container_workdir
     container_workdir="$(pwd)"
+    local workdir_mode=rw
+    [[ "${isolated}" == true ]] && workdir_mode=ro
     local docker_flags=(
         '--rm'
         '--user' "${current_user}"
@@ -285,20 +294,34 @@ function main() {
         # message queues) so the container cannot communicate with or interfere
         # with other containers or host processes via IPC primitives.
         '--ipc=none'
-        '--mount' "type=bind,source=${container_workdir},target=${container_workdir}"
+        '--mount' "type=bind,source=${container_workdir},target=${container_workdir},readonly=$([[ "${workdir_mode}" == ro ]] && echo true || echo false)"
         "${git_flags[@]+"${git_flags[@]}"}"
-        '--volume' "${state_dir}:/home/piuser/.pi/agent"
-        '--volume' "${HOME}/.agents:/home/piuser/.agents"
-        '--volume' "${HOME}/.config/acli:/home/piuser/.config/acli"
-        '--volume' "${HOME}/.config/gh:/home/piuser/.config/gh"
-        '--volume' "${HOME}/.context-mode:/home/piuser/.pi/context-mode"
-        '--volume' "${SCRIPT_HOME}/entrypoint.sh:/usr/local/bin/entrypoint.sh:ro"
-        '--volume' "${URL_PIPE}:/tmp/fake-browser.log"
+        '--volume' "${state_dir}:/home/piuser/.pi/agent:rw"
         '--workdir' "${container_workdir}"
         '--env' "PI_TELEMETRY=${PI_TELEMETRY:-false}"
         '--env' "TERM=${TERM:-xterm-256color}"
         '--env' "COLORTERM=${COLORTERM:-truecolor}"
     )
+
+    if [[ "${isolated}" == true ]]; then
+        docker_flags+=(
+            '--read-only'
+            '--tmpfs' "/tmp:rw,nosuid,nodev,uid=$(id -u),gid=$(id -g),mode=0700"
+            '--tmpfs' "/home/piuser:rw,nosuid,nodev,uid=$(id -u),gid=$(id -g),mode=0700"
+            '--entrypoint' pi
+            '--env' HOME=/home/piuser
+            '--env' PI_CODING_AGENT_DIR=/home/piuser/.pi/agent
+        )
+    else
+        docker_flags+=(
+            '--volume' "${HOME}/.agents:/home/piuser/.agents"
+            '--volume' "${HOME}/.config/acli:/home/piuser/.config/acli"
+            '--volume' "${HOME}/.config/gh:/home/piuser/.config/gh"
+            '--volume' "${HOME}/.context-mode:/home/piuser/.pi/context-mode"
+            '--volume' "${SCRIPT_HOME}/entrypoint.sh:/usr/local/bin/entrypoint.sh:ro"
+            '--volume' "${URL_PIPE}:/tmp/fake-browser.log"
+        )
+    fi
 
     local mount path mode
     for mount in "${extra_mounts[@]+"${extra_mounts[@]}"}"; do
@@ -311,7 +334,7 @@ function main() {
         docker_flags+=('--volume' "${path}:${path}:${mode}")
     done
 
-    if [[ "$(pwd)" != "${HOME}/dotai" ]]; then
+    if [[ "${isolated}" != true && "$(pwd)" != "${HOME}/dotai" ]]; then
         docker_flags+=(
             '--volume' "${HOME}/dotai:${HOME}/dotai" # Used because .pi and .agent config is symlinked from here to user's home.
         )
@@ -346,7 +369,13 @@ function main() {
     )
     local var
     for var in "${pi_env_vars[@]}"; do
-        [[ -n "${!var:-}" ]] && docker_flags+=('--env' "${var}=${!var}")
+        if [[ -n "${!var:-}" ]]; then
+            if [[ "${isolated}" == true ]]; then
+                docker_flags+=('--env' "${var}")
+            else
+                docker_flags+=('--env' "${var}=${!var}")
+            fi
+        fi
     done
 
     # Keep the OAuth encryption key out of docker's command-line arguments.
@@ -354,12 +383,15 @@ function main() {
         PI_MCP_ADAPTER_OAUTH_FILE_KEY="$(tr -d '\n' < "${HOME}/.config/pi-mcp-oauth.key")"
         export PI_MCP_ADAPTER_OAUTH_FILE_KEY
     fi
-    [[ -n "${PI_MCP_ADAPTER_OAUTH_FILE_KEY:-}" ]] && docker_flags+=('--env' 'PI_MCP_ADAPTER_OAUTH_FILE_KEY')
+    [[ "${isolated}" != true && -n "${PI_MCP_ADAPTER_OAUTH_FILE_KEY:-}" ]] && docker_flags+=('--env' 'PI_MCP_ADAPTER_OAUTH_FILE_KEY')
 
-    local pi_args=(
-        '--append-system-prompt'
-        'You are running inside a Docker container as a non-root user. No Docker socket, sudo, or system package installation (apk requires root) is available.'
-    )
+    local pi_args=()
+    if [[ "${isolated}" != true ]]; then
+        pi_args=(
+            '--append-system-prompt'
+            'You are running inside a Docker container as a non-root user. No Docker socket, sudo, or system package installation (apk requires root) is available.'
+        )
+    fi
 
     docker run "${docker_flags[@]}" "${PI_IMAGE}"  "${pi_args[@]}" \
         "${pi_passthrough[@]+"${pi_passthrough[@]}"}"

@@ -57,7 +57,7 @@ class WrapperTests(WrapperTestCase):
         args = self.invoke()
         self.assertNotIn("", args)
         self.assertIn("pi-yolo:base", args)
-        self.assertIn("type=bind,source=" + str(self.workspace) + ",target=" + str(self.workspace), args)
+        self.assertIn("type=bind,source=" + str(self.workspace) + ",target=" + str(self.workspace) + ",readonly=false", args)
         self.assertEqual(args[args.index("--workdir") + 1], str(self.workspace))
         self.assertNotIn("--tmpfs", args)
 
@@ -77,8 +77,8 @@ class WrapperTests(WrapperTestCase):
         state = self.root / "state"
         state.mkdir()
         args = self.invoke_wrapper("--state-dir", str(state), "--")
-        self.assertIn(str(state) + ":/home/piuser/.pi/agent", args)
-        self.assertNotIn(str(self.root / "home/.pi/agent") + ":/home/piuser/.pi/agent", args)
+        self.assertIn(str(state) + ":/home/piuser/.pi/agent:rw", args)
+        self.assertNotIn(str(self.root / "home/.pi/agent") + ":/home/piuser/.pi/agent:rw", args)
 
     def test_additional_files_and_directories_are_mounted(self):
         directory = self.root / "repository"

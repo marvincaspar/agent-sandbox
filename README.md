@@ -49,6 +49,9 @@ for example under the mounted working directory. `--state-dir` replaces the
 normal `~/.pi/agent` mount with an existing directory. Repeat `--mount` to expose
 an existing absolute file or directory at the same path, using `:ro` or `:rw`.
 Wrapper options must precede `--`; arguments after it are passed to Pi.
+`--isolated` is for orchestrators: it starts Pi directly in a read-only container,
+uses a read-only checkout, makes no default host-config mounts, and forwards API
+keys by environment name so their values do not appear in Docker arguments.
 
 Test the mount arguments without Docker using:
 
