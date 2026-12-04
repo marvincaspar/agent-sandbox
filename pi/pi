@@ -4,7 +4,6 @@ set -euo pipefail
 # Wrapper script to run the pi coding agent inside a hardened Docker container.
 #
 # Features:
-#   - Multi-language targets: base, go, php8.5 (--lang)
 #   - Optional image rebuild before running (--build)
 #   - Optional tinyproxy sidecar for restricted outbound network access (--proxy)
 #     with a configurable allowed-domains allowlist (--allowed-domains)
@@ -12,19 +11,17 @@ set -euo pipefail
 #   - Hardened container: capabilities dropped, no-new-privileges, private IPC
 #   - Mounts current working directory, ~/.pi/agent, dotai, skills, and
 #     ~/.config/acli read-write; entrypoint and xdg-open shim mounted read-only
-#   - Mounts explicit absolute @file attachments and extension files read-only
-#   - Mounts the factory's single existing proposal output file read-write
 #   - Forwards common API keys and pi env-vars from the host environment
 #   - Passes a system prompt informing pi it is running as a non-root Docker user
 #   - Any unrecognised arguments are forwarded verbatim to pi (use '--' to avoid
 #     flag conflicts)
 
-readonly PI_IMAGE='pi-yolo'
+readonly PI_IMAGE='pi-yolo:base'
 readonly PI_PROXY_IMAGE='pi-proxy'
-readonly LANGS=(base)
 
 SCRIPT_HOME="$(dirname "$(realpath "$0")")"
 readonly SCRIPT_HOME
+source "${SCRIPT_HOME}/../git-signing.sh"
 
 function check_docker() {
     if ! command -v docker &>/dev/null; then
@@ -46,7 +43,6 @@ Usage:
 Options:
     -h|--help                   Displays this help
     -b|--build                  Rebuild the Docker image before running
-    -l|--lang <LANG>            Specify language target (default: base). Valid options: ${LANGS[*]}
     -p|--proxy                  Start the proxy sidecar (restricted network access)
     --allowed-domains <file>    Path to allowed-domains file
                                 (default: ~/.agents/proxy_allowed_domains.txt)
@@ -66,14 +62,11 @@ function build_proxy_image() {
 
 function build_image() {
     echo "Building Docker image: ${PI_IMAGE} ..." >&2
-    for target in "${LANGS[@]}"; do
-        echo "Building target stage: ${target} ..." >&2
-        docker buildx build \
-            --file "${SCRIPT_HOME}/Dockerfile" \
-            --target "${target}" \
-            --tag "${PI_IMAGE}:${target}" \
-            "${SCRIPT_HOME}" >&2
-    done
+    docker buildx build \
+        --file "${SCRIPT_HOME}/Dockerfile" \
+        --target base \
+        --tag "${PI_IMAGE}" \
+        "${SCRIPT_HOME}" >&2
 
     build_proxy_image
 }
@@ -144,23 +137,11 @@ function parse_params() {
             -b | --build)
                 build=true
                 ;;
-            -l | --lang)
-                lang="$1"
-                shift
-                ;;
             -p | --proxy)
                 proxy_flag=true
                 ;;
             --allowed-domains)
                 proxy_allowed_domains_file="$1"
-                shift
-                ;;
-            --factory-read-only)
-                factory_read_only=true
-                ;;
-            --factory-repository)
-                [[ $# -gt 0 ]] || { echo "Error: missing repository path" >&2; exit 1; }
-                factory_repositories+=("$1")
                 shift
                 ;;
             --)
@@ -176,65 +157,6 @@ function parse_params() {
 }
 
 
-function configure_git_signing() {
-    if [[ "${factory_read_only}" == true || "$(git config --type=bool --get commit.gpgsign || true)" != true ]]; then
-        return
-    fi
-    if [[ "$(git config --get gpg.format || true)" != ssh ]]; then
-        echo "Error: the sandbox supports SSH signing only; set gpg.format=ssh on the host" >&2
-        return 1
-    fi
-
-    local signing_key key_type signing_name signing_email agent_socket agent_gid
-    signing_key="$(git config --path --get user.signingkey || true)"
-    if [[ "${signing_key}" != /* || ! -f "${signing_key}" || "${signing_key}" == *,* ]]; then
-        echo "Error: user.signingkey must name an existing public signing key without mount delimiters" >&2
-        return 1
-    fi
-    read -r key_type _ < "${signing_key}" || true
-    case "${key_type}" in
-        ssh-*|ecdsa-sha2-*|sk-*) ;;
-        *) echo "Error: user.signingkey must be a public signing key; private keys are never mounted" >&2; return 1 ;;
-    esac
-    signing_name="$(git config --get user.name || true)"
-    signing_email="$(git config --get user.email || true)"
-    if [[ -z "${signing_name}" || -z "${signing_email}" ]]; then
-        echo "Error: SSH signing requires user.name and user.email on the host" >&2
-        return 1
-    fi
-    if [[ -z "${SSH_AUTH_SOCK:-}" || ! -S "${SSH_AUTH_SOCK}" ]]; then
-        echo "Error: SSH signing requires SSH_AUTH_SOCK to point to a running host SSH agent" >&2
-        return 1
-    fi
-    case "$(uname -s)" in
-        # Docker Desktop's bridge socket is root:root, mode 0660 inside the VM.
-        Darwin) agent_socket="/run/host-services/ssh-auth.sock"; agent_gid=0 ;;
-        Linux) agent_socket="${SSH_AUTH_SOCK}"; agent_gid="$(stat -Lc '%g' "${agent_socket}")" ;;
-        *) echo "Error: SSH agent forwarding is supported on macOS Docker Desktop and Linux" >&2; return 1 ;;
-    esac
-    if [[ "${agent_socket}" == *,* ]]; then
-        echo "Error: SSH_AUTH_SOCK must not contain mount delimiters" >&2
-        return 1
-    fi
-    git_signing_flags+=(
-        --mount "type=bind,source=${agent_socket},target=/run/ssh-agent"
-        --group-add "${agent_gid}"
-        --env SSH_AUTH_SOCK=/run/ssh-agent
-        --mount "type=bind,source=${signing_key},target=/run/git-signing-key.pub,readonly"
-        --env GIT_CONFIG_COUNT=5
-        --env GIT_CONFIG_KEY_0=user.name
-        --env "GIT_CONFIG_VALUE_0=${signing_name}"
-        --env GIT_CONFIG_KEY_1=user.email
-        --env "GIT_CONFIG_VALUE_1=${signing_email}"
-        --env GIT_CONFIG_KEY_2=gpg.format
-        --env GIT_CONFIG_VALUE_2=ssh
-        --env GIT_CONFIG_KEY_3=user.signingkey
-        --env GIT_CONFIG_VALUE_3=/run/git-signing-key.pub
-        --env GIT_CONFIG_KEY_4=commit.gpgsign
-        --env GIT_CONFIG_VALUE_4=true
-    )
-}
-
 readonly URL_PIPE="/tmp/fake-browser.$$.log"
 
 function clean_pipe() {
@@ -246,23 +168,20 @@ function main() {
     check_docker
 
     build=false
-    lang="base"
     proxy_flag=false
     proxy_allowed_domains_file=""
     pi_passthrough=()
-    factory_read_only=false
-    factory_repositories=()
 
     parse_params "$@"
 
-    local git_signing_flags=()
-    configure_git_signing
+    local git_flags=()
+    configure_git
 
     if [[ "${build}" == true ]]; then
         build_image
     else
-        if ! docker image inspect "${PI_IMAGE}:${lang}" &>/dev/null; then
-            echo "Image '${PI_IMAGE}:${lang}' not found. Building it first..." >&2
+        if ! docker image inspect "${PI_IMAGE}" &>/dev/null; then
+            echo "Image '${PI_IMAGE}' not found. Building it first..." >&2
             build_image
         fi
         if [[ "${proxy_flag}" == true ]] && ! docker image inspect "${PI_PROXY_IMAGE}:latest" &>/dev/null; then
@@ -271,12 +190,7 @@ function main() {
         fi
     fi
 
-    if [[ ! " ${LANGS[*]} " =~ " ${lang} " ]]; then
-        echo "Error: unknown lang '${lang}'. Valid: ${LANGS[*]}" >&2
-        exit 1
-    fi
-
-    echo "Running pi in Docker container '${PI_IMAGE}' with language target '${lang}'..." >&2
+    echo "Running pi in Docker container '${PI_IMAGE}'..." >&2
 
     # Optionally start proxy sidecar and isolated network.
     local network_name="pi-net-$$"
@@ -290,7 +204,7 @@ function main() {
             echo "Error: allowed-domains file not found: ${proxy_allowed_domains_file}" >&2
             exit 1
         fi
-        trap "stop_proxy '${network_name}' '${proxy_container}'" clean_pipe EXIT
+        trap "stop_proxy '${network_name}' '${proxy_container}'; clean_pipe" EXIT
         echo "Starting proxy sidecar (allowed-domains: ${proxy_allowed_domains_file})..." >&2
         local proxy_ip
         proxy_ip=$(start_proxy "${proxy_allowed_domains_file}" "${network_name}" "${proxy_container}")
@@ -331,13 +245,8 @@ function main() {
     local current_user
     current_user="$(id -u):$(id -g)"
 
-    local container_workdir="$(pwd)"
-    local workspace_flags=('--mount' "type=bind,source=$(pwd),target=$(pwd)")
-    if [[ "${factory_read_only}" == true ]]; then
-        # Planning needs an empty working directory, not a bind of the new host run directory.
-        container_workdir="/factory-workspace"
-        workspace_flags=('--tmpfs' "${container_workdir}:ro,mode=0555")
-    fi
+    local container_workdir
+    container_workdir="$(pwd)"
     local docker_flags=(
         '--rm'
         '--user' "${current_user}"
@@ -354,11 +263,12 @@ function main() {
         # message queues) so the container cannot communicate with or interfere
         # with other containers or host processes via IPC primitives.
         '--ipc=none'
-        "${workspace_flags[@]}"
-        "${git_signing_flags[@]+"${git_signing_flags[@]}"}"
+        '--mount' "type=bind,source=${container_workdir},target=${container_workdir}"
+        "${git_flags[@]+"${git_flags[@]}"}"
         '--volume' "${HOME}/.pi/agent:/home/piuser/.pi/agent"
         '--volume' "${HOME}/.agents:/home/piuser/.agents"
         '--volume' "${HOME}/.config/acli:/home/piuser/.config/acli"
+        '--volume' "${HOME}/.config/gh:/home/piuser/.config/gh"
         '--volume' "${HOME}/.context-mode:/home/piuser/.pi/context-mode"
         '--volume' "${SCRIPT_HOME}/entrypoint.sh:/usr/local/bin/entrypoint.sh:ro"
         '--volume' "${URL_PIPE}:/tmp/fake-browser.log"
@@ -367,55 +277,6 @@ function main() {
         '--env' "TERM=${TERM:-xterm-256color}"
         '--env' "COLORTERM=${COLORTERM:-truecolor}"
     )
-
-    local repository
-    for repository in "${factory_repositories[@]+"${factory_repositories[@]}"}"; do
-        if [[ "${factory_read_only}" != true || "${repository}" != /* || ! -d "${repository}" || -L "${repository}" || "${repository}" == *[:,]* ]]; then
-            echo "Error: factory repositories require read-only mode and absolute directory paths without mount delimiters" >&2
-            exit 1
-        fi
-        docker_flags+=('--volume' "${repository}:${repository}:ro")
-    done
-
-    # Expose only explicit files, never their parent directory. The factory export
-    # tool gets one writable transport file, not access to authoritative plan storage.
-    local arg attachment mounted_attachment already_mounted previous_arg="" mount_mode
-    local attachment_mounts=()
-    for arg in "${pi_passthrough[@]+"${pi_passthrough[@]}"}"; do
-        attachment=""
-        mount_mode=ro
-        case "${previous_arg}" in
-            --extension|-e) if [[ "${arg}" == /* ]]; then attachment="${arg}"; fi ;;
-            --factory-plan-output|--factory-handoff-output) attachment="${arg}"; mount_mode=rw ;;
-            --factory-planning-context) attachment="${arg}" ;;
-        esac
-        previous_arg="${arg}"
-        if [[ -z "${attachment}" && "${arg}" == @/* ]]; then
-            attachment="${arg#@}"
-        fi
-        [[ -n "${attachment}" ]] || continue
-        if [[ "${mount_mode}" == rw && ( "${attachment}" != /* || ! -f "${attachment}" || -L "${attachment}" ) ]]; then
-            echo "Error: factory output requires an existing absolute regular file, not a symlink" >&2
-            exit 1
-        fi
-        [[ -f "${attachment}" ]] || continue
-        # Only normal sessions bind the host working directory.
-        [[ "${factory_read_only}" != true && "${attachment}" == "$(pwd)/"* ]] && continue
-        already_mounted=false
-        for mounted_attachment in "${attachment_mounts[@]+"${attachment_mounts[@]}"}"; do
-            if [[ "${mounted_attachment%:*}" == "${attachment}" ]]; then
-                if [[ "${mounted_attachment##*:}" != "${mount_mode}" ]]; then
-                    echo "Error: conflicting read/write mounts for an explicit input file" >&2
-                    exit 1
-                fi
-                already_mounted=true
-            fi
-        done
-        [[ "${already_mounted}" == true ]] && continue
-        printf 'Mounting explicit file (%s): %s\n' "${mount_mode}" "${attachment}" >&2
-        docker_flags+=('--volume' "${attachment}:${attachment}:${mount_mode}")
-        attachment_mounts+=("${attachment}:${mount_mode}")
-    done
 
     if [[ "$(pwd)" != "${HOME}/dotai" ]]; then
         docker_flags+=(
@@ -467,7 +328,7 @@ function main() {
         'You are running inside a Docker container as a non-root user. No Docker socket, sudo, or system package installation (apk requires root) is available.'
     )
 
-    docker run "${docker_flags[@]}" "${PI_IMAGE}:${lang}"  "${pi_args[@]}" \
+    docker run "${docker_flags[@]}" "${PI_IMAGE}"  "${pi_args[@]}" \
         "${pi_passthrough[@]+"${pi_passthrough[@]}"}"
 }
 

@@ -4,7 +4,6 @@ set -euo pipefail
 # Wrapper script to run the opencode coding agent inside a hardened Docker container.
 #
 # Features:
-#   - Base image target (--lang)
 #   - Optional image rebuild before running (--build)
 #   - Optional tinyproxy sidecar for restricted outbound network access (--proxy)
 #     with a configurable allowed-domains allowlist (--allowed-domains)
@@ -16,12 +15,12 @@ set -euo pipefail
 #   - Any unrecognised arguments are forwarded verbatim to opencode (use '--' to avoid
 #     flag conflicts)
 
-readonly OPENCODE_IMAGE='opencode-yolo'
+readonly OPENCODE_IMAGE='opencode-yolo:base'
 readonly OPENCODE_PROXY_IMAGE='opencode-proxy'
-readonly LANGS=(base)
 
 SCRIPT_HOME="$(dirname "$(realpath "$0")")"
 readonly SCRIPT_HOME
+source "${SCRIPT_HOME}/../git-signing.sh"
 
 function check_docker() {
     if ! command -v docker &>/dev/null; then
@@ -43,7 +42,6 @@ Usage:
 Options:
     -h|--help                   Displays this help
     -b|--build                  Rebuild the Docker image before running
-    -l|--lang <LANG>            Specify language target (default: base). Valid options: ${LANGS[*]}
     -p|--proxy                  Start the proxy sidecar (restricted network access)
     --allowed-domains <file>    Path to allowed-domains file
                                 (default: ~/.agents/proxy_allowed_domains.txt)
@@ -63,14 +61,11 @@ function build_proxy_image() {
 
 function build_image() {
     echo "Building Docker image: ${OPENCODE_IMAGE} ..." >&2
-    for target in "${LANGS[@]}"; do
-        echo "Building target stage: ${target} ..." >&2
-        docker buildx build \
-            --file "${SCRIPT_HOME}/Dockerfile" \
-            --target "${target}" \
-            --tag "${OPENCODE_IMAGE}:${target}" \
-            "${SCRIPT_HOME}" >&2
-    done
+    docker buildx build \
+        --file "${SCRIPT_HOME}/Dockerfile" \
+        --target base \
+        --tag "${OPENCODE_IMAGE}" \
+        "${SCRIPT_HOME}" >&2
 
     build_proxy_image
 }
@@ -141,10 +136,6 @@ function parse_params() {
             -b | --build)
                 build=true
                 ;;
-            -l | --lang)
-                lang="$1"
-                shift
-                ;;
             -p | --proxy)
                 proxy_flag=true
                 ;;
@@ -176,18 +167,20 @@ function main() {
     check_docker
 
     build=false
-    lang="base"
     proxy_flag=false
     proxy_allowed_domains_file=""
     opencode_passthrough=()
 
     parse_params "$@"
 
+    local git_flags=()
+    configure_git
+
     if [[ "${build}" == true ]]; then
         build_image
     else
-        if ! docker image inspect "${OPENCODE_IMAGE}:${lang}" &>/dev/null; then
-            echo "Image '${OPENCODE_IMAGE}:${lang}' not found. Building it first..." >&2
+        if ! docker image inspect "${OPENCODE_IMAGE}" &>/dev/null; then
+            echo "Image '${OPENCODE_IMAGE}' not found. Building it first..." >&2
             build_image
         fi
         if [[ "${proxy_flag}" == true ]] && ! docker image inspect "${OPENCODE_PROXY_IMAGE}:latest" &>/dev/null; then
@@ -196,12 +189,7 @@ function main() {
         fi
     fi
 
-    if [[ ! " ${LANGS[*]} " =~ " ${lang} " ]]; then
-        echo "Error: unknown lang '${lang}'. Valid: ${LANGS[*]}" >&2
-        exit 1
-    fi
-
-    echo "Running opencode in Docker container '${OPENCODE_IMAGE}' with language target '${lang}'..." >&2
+    echo "Running opencode in Docker container '${OPENCODE_IMAGE}'..." >&2
 
     # Optionally start proxy sidecar and isolated network.
     local network_name="opencode-net-$$"
@@ -215,7 +203,7 @@ function main() {
             echo "Error: allowed-domains file not found: ${proxy_allowed_domains_file}" >&2
             exit 1
         fi
-        trap "stop_proxy '${network_name}' '${proxy_container}'" clean_pipe EXIT
+        trap "stop_proxy '${network_name}' '${proxy_container}'; clean_pipe" EXIT
         echo "Starting proxy sidecar (allowed-domains: ${proxy_allowed_domains_file})..." >&2
         local proxy_ip
         proxy_ip=$(start_proxy "${proxy_allowed_domains_file}" "${network_name}" "${proxy_container}")
@@ -273,6 +261,7 @@ function main() {
         # with other containers or host processes via IPC primitives.
         '--ipc=none'
         '--mount' "type=bind,source=$(pwd),target=$(pwd)"
+        "${git_flags[@]+"${git_flags[@]}"}"
         '--volume' "${HOME}/.config/opencode:/home/opencodeuser/.config/opencode"
         '--volume' "${HOME}/.agents:/home/opencodeuser/.agents"
         '--volume' "${HOME}/.opencode:/home/opencodeuser/.opencode"
@@ -321,7 +310,7 @@ function main() {
         [[ -n "${!var:-}" ]] && docker_flags+=('--env' "${var}=${!var}")
     done
 
-    docker run "${docker_flags[@]}" "${OPENCODE_IMAGE}:${lang}" \
+    docker run "${docker_flags[@]}" "${OPENCODE_IMAGE}" \
         "${opencode_passthrough[@]+"${opencode_passthrough[@]}"}"
 }
 

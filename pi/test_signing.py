@@ -6,7 +6,7 @@ from pathlib import Path
 import socket
 import subprocess
 
-from test_wrapper import WRAPPER, WrapperTestCase
+from test_wrapper import WrapperTestCase
 
 
 class SigningTests(WrapperTestCase):
@@ -38,7 +38,7 @@ class SigningTests(WrapperTestCase):
         return dict(args[i + 1].split("=", 1) for i, arg in enumerate(args) if arg == "--env" and "=" in args[i + 1])
 
     def assert_rejected(self, message):
-        result = subprocess.run(["bash", str(WRAPPER), "--"], cwd=self.workspace,
+        result = subprocess.run(["bash", str(self.wrapper), "--"], cwd=self.workspace,
                                 env=self.env, capture_output=True, text=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(message, result.stderr)
@@ -89,13 +89,19 @@ class SigningTests(WrapperTestCase):
         self.config.write_text(self.config.read_text().replace("format = ssh", "format = openpgp"))
         self.assert_rejected("SSH signing")
 
-    def test_disabled_signing_does_not_forward_credentials(self):
-        self.config.write_text(self.config.read_text().replace("gpgsign = true", "gpgsign = false"))
+    def test_unsigned_sessions_forward_identity_without_signing_credentials(self):
+        config = self.config.read_text().replace("gpgsign = true", "gpgsign = false")
+        self.config.write_text(config.replace("    signingkey = ~/.ssh/git_signing_key.pub\n", ""))
         del self.env["SSH_AUTH_SOCK"]
         self.public_key.unlink()
         args = self.invoke()
-        self.assertNotIn("SSH_AUTH_SOCK", self.docker_env(args))
-        self.assertNotIn("GIT_CONFIG_COUNT", self.docker_env(args))
+        env = self.docker_env(args)
+        self.assertNotIn("SSH_AUTH_SOCK", env)
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "2")
+        self.assertEqual(env["GIT_CONFIG_KEY_0"], "user.name")
+        self.assertEqual(env["GIT_CONFIG_VALUE_0"], "Signing Test")
+        self.assertEqual(env["GIT_CONFIG_KEY_1"], "user.email")
+        self.assertEqual(env["GIT_CONFIG_VALUE_1"], "signer@example.test")
         self.assertFalse(any("git-signing-key" in arg or "ssh-agent" in arg for arg in args))
 
     def test_missing_identity_fails_before_launch(self):
@@ -124,12 +130,6 @@ class SigningTests(WrapperTestCase):
         self.executable("uname", "#!/bin/sh\necho FreeBSD\n")
         self.assert_rejected("macOS Docker Desktop and Linux")
 
-    def test_readonly_planning_does_not_get_signing_authority(self):
-        del self.env["SSH_AUTH_SOCK"]
-        result = subprocess.run(["bash", str(WRAPPER), "--factory-read-only", "--"], cwd=self.workspace,
-                                env=self.env, capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        args = json.loads(self.capture.read_text())
-        self.assertNotIn("SSH_AUTH_SOCK", self.docker_env(args))
-        self.assertNotIn("GIT_CONFIG_COUNT", self.docker_env(args))
-        self.assertFalse(any("git-signing-key" in arg or "ssh-agent" in arg for arg in args))
+
+class OpenCodeSigningTests(SigningTests):
+    wrapper = SigningTests.wrapper.parents[1] / "opencode" / "opencode"

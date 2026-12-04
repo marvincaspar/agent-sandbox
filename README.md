@@ -25,10 +25,6 @@ pi --build
 # Run in the current directory (uses the base image, unrestricted network)
 pi
 
-# Run with a specific language runtime
-pi --lang go
-pi --lang php8.5
-
 # Rebuild all images and run
 pi --build
 
@@ -40,57 +36,33 @@ pi --proxy --allowed-domains /path/to/allowed_domains.txt
 
 # Pass flags directly to the agent
 pi -- --help
-
-# Attach a host file outside the working checkout (mounted read-only)
-pi @/absolute/path/to/planning-input.json
 ```
 
-Explicit absolute `@file` arguments outside the working checkout are bind-mounted
-read-only at the same path inside the container. Only the named files are exposed,
-not their parent directories. Files already under the checkout keep the existing
-workspace mount permissions. Relative attachments continue to resolve from the
-working directory. Host file permissions still apply; the container runs as your
-host UID. Temporary files remain the caller's responsibility to remove.
+Pi file arguments such as `@input.json` and `--extension ./extension.ts` are
+forwarded unchanged. The files must already be visible inside the container,
+for example under the mounted working directory.
 
-Explicit absolute `--extension /path/to/extension.ts` (or `-e`) files outside the
-checkout are also mounted read-only. For the factory's export extension,
-`--factory-plan-output /path/to/proposal.json` mounts only that existing regular
-file read-write at the same path. Symlink/missing output files and conflicting
-read/write mounts are rejected. The flag is still forwarded to Pi, where the trusted
-extension consumes it. No parent directory or authoritative plan store is exposed.
-The factory pre-creates and later removes this private transport file. This flag
-is intended for trusted callers, not model-selected paths.
-
-Factory planning sessions use `--factory-read-only` before the `--` separator.
-In this mode, the container working directory is an empty read-only tmpfs at
-`/factory-workspace`, not a bind mount of the host working directory. Repeated
-`--factory-repository /absolute/path` options expose repository directories
-read-only. Context, extension, and handoff files remain explicit file mounts,
-including files under the host working directory. Normal sessions keep their
-existing writable checkout bind mount.
-
-These are wrapper-only changes; no image rebuild is needed. Ensure the `pi` command
-points to this updated wrapper. Test the mount arguments without Docker using:
+Test the mount arguments without Docker using:
 
 ```sh
 python3 -m unittest discover -s pi -p 'test_*.py'
 ```
 
-#### Signed commits
+#### Git identity and signed commits
 
-Normal Pi sessions inherit the host's SSH commit-signing policy when
-`commit.gpgsign=true` and `gpg.format=ssh`. The wrapper forwards the host identity
-and signing settings, mounts only the public key named by `user.signingkey`
-read-only, and forwards the SSH-agent socket. The private key and the full host
-Git configuration are not mounted. Factory read-only planning sessions receive
-neither the signing key nor the agent socket.
+Pi and OpenCode pass through the host's `user.name` and `user.email` when set,
+even without a signing key. When `commit.gpgsign=true` and `gpg.format=ssh`,
+the wrappers also pass through signing settings, mount the public key named by
+`user.signingkey` read-only, and forward the SSH-agent socket. The private key and the full host
+Git configuration are not mounted.
 
 Load the corresponding private key into your host agent and rebuild the image
 once to install `ssh-keygen`:
 
 ```sh
 ssh-add ~/.ssh/git_signing_key
-pi --build
+pi --build        # if using Pi
+opencode --build  # if using OpenCode
 ```
 
 On macOS this uses Docker Desktop's `/run/host-services/ssh-auth.sock` bridge;
@@ -115,8 +87,8 @@ commits rewrites their hashes.
 **Security:** any process in the container can request signatures from the
 forwarded agent, including with other keys loaded into it. Only enable signing
 for trusted sessions; prefer a dedicated signing-only key/agent. Read-only socket
-mounts do not prevent signing requests. This affects the Pi wrapper here, not
-Bosun's separate planning wrapper or the OpenCode wrapper.
+mounts do not prevent signing requests. This does not affect Bosun's separate
+launcher.
 
 To use MySQL running on the host, rebuild the image with `pi --build`, then connect over TCP from inside Pi's container:
 
@@ -146,10 +118,6 @@ opencode --build
 ```bash
 # Run in the current directory (uses the base image, unrestricted network)
 opencode
-
-# Run with a specific language runtime
-opencode --lang go
-opencode --lang php8.5
 
 # Rebuild all images and run
 opencode --build

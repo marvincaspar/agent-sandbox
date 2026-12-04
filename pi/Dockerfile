@@ -1,15 +1,16 @@
-# Getting newest sha256 digest for cgr.dev/chainguard/node:latest-dev on 2025-05-08:
+# Getting newest sha256 digest for cgr.dev/chainguard/node:latest-dev on 2025-12-04:
 # $ docker buildx imagetools inspect cgr.dev/chainguard/node:latest-dev
-FROM cgr.dev/chainguard/node:latest-dev@sha256:df7376d245b4a242d38e9289d265e6124a21217dea665001a0058960367fae46 AS base
+FROM cgr.dev/chainguard/node:latest-dev@sha256:de66670ca3198c8b0c99821e4b04cd766a522648dd88aa386092076d7fb51ab5 AS base
 
 USER root
 RUN apk add --no-cache \
         curl \
         ca-certificates \
+        gh \
         git \
         openssh-keygen
 
-RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.5.2
+RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.8.0
 
 
 # Prepend extension binaries (host-mounted via /pi-agent). Security: binaries
@@ -34,6 +35,8 @@ RUN mkdir -p \
     && echo "allow-git=none" >> /home/piuser/.npmrc
 
 ENV HOME=/home/piuser
+# Docker creates a root-owned ~/.config for bind mounts at runtime.
+ENV GH_CONFIG_DIR=${HOME}/.gh
 # Use a throw-away build cache so root's npm runs during image build
 # never pollute the runtime cache path /home/piuser/.npm-cache.
 ENV NPM_CONFIG_CACHE=/tmp/npm-build-cache
