@@ -46,6 +46,8 @@ Options:
     -p|--proxy                  Start the proxy sidecar (restricted network access)
     --allowed-domains <file>    Path to allowed-domains file
                                 (default: ~/.agents/proxy_allowed_domains.txt)
+    --state-dir <dir>           Pi state directory (default: ~/.pi/agent)
+    --mount <path>:ro|rw         Mount an additional absolute file or directory
 
 Any unrecognised options and arguments are forwarded to the pi agent.
 Use '--' to pass flags to pi that would otherwise conflict with this script.
@@ -141,7 +143,19 @@ function parse_params() {
                 proxy_flag=true
                 ;;
             --allowed-domains)
+                [[ $# -gt 0 ]] || { echo "Error: --allowed-domains requires a path" >&2; exit 1; }
                 proxy_allowed_domains_file="$1"
+                shift
+                ;;
+            --state-dir)
+                [[ $# -gt 0 ]] || { echo "Error: --state-dir requires a path" >&2; exit 1; }
+                state_dir="$1"
+                state_dir_custom=true
+                shift
+                ;;
+            --mount)
+                [[ $# -gt 0 ]] || { echo "Error: --mount requires PATH:ro or PATH:rw" >&2; exit 1; }
+                extra_mounts+=("$1")
                 shift
                 ;;
             --)
@@ -171,8 +185,16 @@ function main() {
     proxy_flag=false
     proxy_allowed_domains_file=""
     pi_passthrough=()
+    state_dir="${HOME}/.pi/agent"
+    state_dir_custom=false
+    extra_mounts=()
 
     parse_params "$@"
+
+    if [[ "${state_dir_custom}" == true && ( "${state_dir}" != /* || ! -d "${state_dir}" || -L "${state_dir}" || "${state_dir}" == *[:,]* ) ]]; then
+        echo "Error: --state-dir requires an absolute, non-symlink directory without mount delimiters" >&2
+        exit 1
+    fi
 
     local git_flags=()
     configure_git
@@ -265,7 +287,7 @@ function main() {
         '--ipc=none'
         '--mount' "type=bind,source=${container_workdir},target=${container_workdir}"
         "${git_flags[@]+"${git_flags[@]}"}"
-        '--volume' "${HOME}/.pi/agent:/home/piuser/.pi/agent"
+        '--volume' "${state_dir}:/home/piuser/.pi/agent"
         '--volume' "${HOME}/.agents:/home/piuser/.agents"
         '--volume' "${HOME}/.config/acli:/home/piuser/.config/acli"
         '--volume' "${HOME}/.config/gh:/home/piuser/.config/gh"
@@ -277,6 +299,17 @@ function main() {
         '--env' "TERM=${TERM:-xterm-256color}"
         '--env' "COLORTERM=${COLORTERM:-truecolor}"
     )
+
+    local mount path mode
+    for mount in "${extra_mounts[@]+"${extra_mounts[@]}"}"; do
+        path="${mount%:*}"
+        mode="${mount##*:}"
+        if [[ "${mount}" != *:* || "${path}" != /* || ! -e "${path}" || -L "${path}" || "${path}" == *[:,]* || ( "${mode}" != ro && "${mode}" != rw ) ]]; then
+            echo "Error: --mount requires an existing absolute, non-symlink path and either :ro or :rw" >&2
+            exit 1
+        fi
+        docker_flags+=('--volume' "${path}:${path}:${mode}")
+    done
 
     if [[ "$(pwd)" != "${HOME}/dotai" ]]; then
         docker_flags+=(

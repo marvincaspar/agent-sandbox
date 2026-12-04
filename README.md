@@ -28,6 +28,11 @@ pi
 # Rebuild all images and run
 pi --build
 
+# Use session-specific state and expose selected paths
+pi --state-dir /absolute/path/to/state \
+   --mount /absolute/path/to/repository:ro \
+   --mount /absolute/path/to/result.json:rw
+
 # Enable the proxy sidecar (restricted network access via allowlist)
 pi --proxy
 
@@ -40,7 +45,10 @@ pi -- --help
 
 Pi file arguments such as `@input.json` and `--extension ./extension.ts` are
 forwarded unchanged. The files must already be visible inside the container,
-for example under the mounted working directory.
+for example under the mounted working directory. `--state-dir` replaces the
+normal `~/.pi/agent` mount with an existing directory. Repeat `--mount` to expose
+an existing absolute file or directory at the same path, using `:ro` or `:rw`.
+Wrapper options must precede `--`; arguments after it are passed to Pi.
 
 Test the mount arguments without Docker using:
 
